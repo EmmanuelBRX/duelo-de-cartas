@@ -104,6 +104,15 @@ rodarTesteCombate = do
         "Empate" -> putStrLn "O combate terminou em empate."
         _ -> putStrLn "O combate terminou sem um vencedor definido."
     print resultado
+    
+data InventarioSuporte = InventarioSuporte
+    { forcaDisponivel  :: Bool
+    , escudoDisponivel :: Bool
+    , curaDisponivel   :: Bool
+    } deriving (Show, Eq)
+
+inventarioInicial :: InventarioSuporte
+inventarioInicial = InventarioSuporte True True True
 
 -- Telas do jogo
 
@@ -125,6 +134,8 @@ data Mundo = Mundo
     , tempoPensando      :: Float
     , resultadoPartida   :: Maybe String
     , telaAtual          :: Tela
+    , inventarioJogador  :: InventarioSuporte
+    , inventarioComputador :: InventarioSuporte
     }
 
 larguraJanela, alturaJanela :: Int
@@ -919,6 +930,8 @@ main = do
                     , tempoPensando = 0
                     , resultadoPartida = Nothing
                     , telaAtual = MenuPrincipal
+                    , inventarioJogador = inventarioInicial
+                    , inventarioComputador = inventarioInicial
                     }
             playIO
                 (InWindow "Duelo de Cartas - Selecao" (larguraJanela, alturaJanela) (80, 40))
