@@ -27,6 +27,16 @@ data EstadoCombate = EstadoCombate
     , maldicaoComputador         :: Int
     , vidaJogadorMaxima          :: Int
     , vidaComputadorMaxima       :: Int
+
+    -- Efeitos temporários das cartas de suporte
+    , forcaPendenteJogador       :: Bool
+    , forcaPendenteComputador    :: Bool
+    , escudoPendenteJogador      :: Bool
+    , escudoPendenteComputador   :: Bool
+
+    -- Controle de uso de suporte no combate atual
+    , suporteUsadoJogador        :: Bool
+    , suporteUsadoComputador     :: Bool
     } deriving (Show)
 
 sortearIniciativa :: IO String
@@ -54,6 +64,12 @@ criarCombate jogador computador quemComeca =
         , maldicaoComputador = 0
         , vidaJogadorMaxima = vida jogador
         , vidaComputadorMaxima = vida computador
+        , forcaPendenteJogador = False
+        , forcaPendenteComputador = False
+        , escudoPendenteJogador = False
+        , escudoPendenteComputador = False
+        , suporteUsadoJogador = False
+        , suporteUsadoComputador = False
         }
     
 
