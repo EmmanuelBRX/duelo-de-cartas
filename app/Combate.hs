@@ -152,10 +152,22 @@ passarTurno estado
                 }
         in processarEfeitosTurno Jogador fimDoTurno
 
-calcularDanoFinal :: Int -> Bool -> Int
-calcularDanoFinal dano defendendo
-    | defendendo = max 1 (dano `div` 2)
-    | otherwise = dano
+calcularDanoFinal :: Int -> Bool -> Bool -> Bool -> Int
+calcularDanoFinal dano defendendo forca escudo =
+    let danoComForca =
+            if forca then (dano * 3 + 1) `div` 2 else dano
+
+        danoComDefesa =
+            if defendendo
+                then max 1 (danoComForca `div` 2)
+                else danoComForca
+
+        danoFinal =
+            if escudo
+                then max 1 (danoComDefesa `div` 2)
+                else danoComDefesa
+
+    in danoFinal
 
 -- A maldicao dura dois turnos, mas sempre reduz 5 pontos de ataque.
 reducaoAtaquePorMaldicao :: Int -> Int
@@ -170,33 +182,65 @@ aplicarDanoHabilidade ladoAtacante poder defensor estado =
                 Jogador ->
                     (vidaComputador estado, defesaComputador estado,
                      Computador, maldicaoJogador estado)
+
                 Computador ->
                     (vidaJogador estado, defesaJogador estado,
                      Jogador, maldicaoComputador estado)
+
+        forcaAtiva = case ladoAtacante of
+            Jogador -> forcaPendenteJogador estado
+            Computador -> forcaPendenteComputador estado
+
+        escudoAtivo = case ladoAlvo of
+            Jogador -> escudoPendenteJogador estado
+            Computador -> escudoPendenteComputador estado
+
         poderEfetivo = max 0 (poder - reducaoAtaquePorMaldicao maldicaoAtacante)
         danoBase = max 1 (poderEfetivo - defesa defensor)
-        danoFinal = calcularDanoFinal danoBase defesaAtiva
+
+        danoFinal = calcularDanoFinal danoBase defesaAtiva forcaAtiva escudoAtivo
         danoReal = min vidaAlvo danoFinal
-        novoEstado = case ladoAlvo of
-            Jogador -> verificarFimCombate (estado
+
+        estadoComDano = case ladoAlvo of
+            Jogador -> estado
                 { vidaJogador = max 0 (vidaJogador estado - danoFinal)
                 , defesaJogador = False
-                })
-            Computador -> verificarFimCombate (estado
+                , escudoPendenteJogador = False
+                , forcaPendenteComputador = False
+                }
+
+            Computador -> estado
                 { vidaComputador = max 0 (vidaComputador estado - danoFinal)
                 , defesaComputador = False
-                })
+                , escudoPendenteComputador = False
+                , forcaPendenteJogador = False
+                }
+
+        novoEstado = verificarFimCombate estadoComDano
+
     in (novoEstado, danoReal)
 
 executarDanoDireto :: Lado -> Int -> EstadoCombate -> EstadoCombate
 executarDanoDireto ladoDefensor dano estado
     | combateTerminado estado = estado
     | otherwise =
-        let novoEstado = case ladoDefensor of
+        let escudoAtivo = case ladoDefensor of
+                Jogador -> escudoPendenteJogador estado
+                Computador -> escudoPendenteComputador estado
+
+            danoFinal = calcularDanoFinal dano False False escudoAtivo
+
+            novoEstado = case ladoDefensor of
                 Jogador -> estado
-                    { vidaJogador = max 0 (vidaJogador estado - dano) }
+                    { vidaJogador = max 0 (vidaJogador estado - danoFinal)
+                    , escudoPendenteJogador = False
+                    }
+
                 Computador -> estado
-                    { vidaComputador = max 0 (vidaComputador estado - dano) }
+                    { vidaComputador = max 0 (vidaComputador estado - danoFinal)
+                    , escudoPendenteComputador = False
+                    }
+
         in verificarFimCombate novoEstado
 
 executarAtaque :: Lado -> Carta -> Carta -> EstadoCombate -> EstadoCombate
@@ -204,25 +248,44 @@ executarAtaque ladoDefensor atacante defensor estado
     | combateTerminado estado = estado
     | otherwise =
         let ladoAtacante = if ladoDefensor == Jogador then Computador else Jogador
+
             maldicaoAtacante = case ladoAtacante of
                 Jogador -> maldicaoJogador estado
                 Computador -> maldicaoComputador estado
+
             defesaAtiva = case ladoDefensor of
                 Jogador -> defesaJogador estado
                 Computador -> defesaComputador estado
+
+            forcaAtiva = case ladoAtacante of
+                Jogador -> forcaPendenteJogador estado
+                Computador -> forcaPendenteComputador estado
+
+            escudoAtivo = case ladoDefensor of
+                Jogador -> escudoPendenteJogador estado
+                Computador -> escudoPendenteComputador estado
+
             poderEfetivo = max 0 (ataque atacante - reducaoAtaquePorMaldicao maldicaoAtacante)
             dano = max 1 (poderEfetivo - defesa defensor)
-            danoFinal = calcularDanoFinal dano defesaAtiva
-            novoEstado = case ladoDefensor of
+
+            danoFinal = calcularDanoFinal dano defesaAtiva forcaAtiva escudoAtivo
+
+            estadoComDano = case ladoDefensor of
                 Jogador -> estado
                     { vidaJogador = max 0 (vidaJogador estado - danoFinal)
                     , defesaJogador = False
+                    , escudoPendenteJogador = False
+                    , forcaPendenteComputador = False
                     }
+
                 Computador -> estado
                     { vidaComputador = max 0 (vidaComputador estado - danoFinal)
                     , defesaComputador = False
+                    , escudoPendenteComputador = False
+                    , forcaPendenteJogador = False
                     }
-        in passarTurno (verificarFimCombate novoEstado)
+
+        in passarTurno (verificarFimCombate estadoComDano)
 
 executarAcao :: Acao -> Carta -> Carta -> EstadoCombate -> EstadoCombate
 executarAcao acao jogador computador estado
