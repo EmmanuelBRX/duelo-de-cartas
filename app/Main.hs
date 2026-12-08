@@ -1,5 +1,7 @@
 module Main where
 
+
+import Suporte
 import Graphics.Gloss
 import Graphics.Gloss.Interface.IO.Game
 import Graphics.Gloss.Juicy
@@ -114,17 +116,22 @@ data Tela
     deriving (Show, Eq)
 
 data Mundo = Mundo
-    { imagensCartas      :: [(Carta, Picture)]
-    , cartasSelecionadas :: [Int]
-    , selecaoConfirmada  :: Bool
-    , indicesComputador  :: [Int]
-    , ordemComputador    :: [Int]
-    , imagemArena        :: Picture
-    , mensagem           :: String
-    , estadoCombate      :: Maybe EstadoCombate
-    , tempoPensando      :: Float
-    , resultadoPartida   :: Maybe String
-    , telaAtual          :: Tela
+    { imagensCartas       :: [(Carta, Picture)]
+    , cartasSelecionadas  :: [Int]
+    , selecaoConfirmada   :: Bool
+    , indicesComputador   :: [Int]
+    , ordemComputador     :: [Int]
+    , imagemArena         :: Picture
+    , imagemCartaForca    :: Picture
+    , imagemCartaEscudo   :: Picture
+    , imagemCartaCura     :: Picture
+    , mensagem            :: String
+    , estadoCombate       :: Maybe EstadoCombate
+    , tempoPensando       :: Float
+    , resultadoPartida    :: Maybe String
+    , telaAtual           :: Tela
+    , inventarioJogador   :: InventarioSuporte
+    , inventarioComputador :: InventarioSuporte
     }
 
 larguraJanela, alturaJanela :: Int
@@ -410,6 +417,27 @@ desenharArenaCombate mundo =
                 hpJogador (vida cartaJogador)
         cartaBase =
             translate 0 (-330) (scale 0.9 0.9 imagemJogador)
+        cartasSuporte =
+            case estado of
+                Just combate
+                    | not (combateTerminado combate) ->
+                        Pictures
+                            [ desenharCartaSuporte
+                                (-180) (-245)
+                                (imagemCartaForca mundo)
+                                (forcaDisponivel (inventarioJogador mundo))
+
+                            , desenharCartaSuporte
+                                100 (-245)
+                                (imagemCartaEscudo mundo)
+                                (escudoDisponivel (inventarioJogador mundo))
+
+                            , desenharCartaSuporte
+                                180 (-245)
+                                (imagemCartaCura mundo)
+                                (curaDisponivel (inventarioJogador mundo))
+                            ]
+                _ -> Blank
     in Pictures
         [ fundoArena
         , titulo
@@ -421,9 +449,25 @@ desenharArenaCombate mundo =
         , nomeJogador
         , vidaBase
         , cartaBase
+        , cartasSuporte
         ]
 
--- Menu principal
+
+desenharCartaSuporte :: Float -> Float -> Picture -> Bool -> Picture
+desenharCartaSuporte x y imagem disponivel =
+    let imagemRedimensionada =
+            scale 0.55 0.55 imagem
+
+        carta =
+            if disponivel
+                then imagemRedimensionada
+                else
+                    Pictures
+                        [ imagemRedimensionada
+                        , Color (makeColor 0 0 0 0.65)
+                            (rectangleSolid 70.4 105.6)
+                        ]
+    in translate x y carta
 
 desenharBotaoMenu :: Float -> Float -> Color -> String -> Picture
 desenharBotaoMenu x y cor legenda =
@@ -621,15 +665,112 @@ clicouNaCarta mouseX mouseY indice =
 
 -- Turno da inteligencia artificial
 
-executarTurnoIA :: Carta -> Carta -> EstadoCombate -> IO EstadoCombate
-executarTurnoIA cartaJogador cartaComputador estado
-    | combateTerminado estado = return estado
-    | vezAtual estado /= "Computador" = return estado
-    | not (habilidadeComputadorUsada estado)
-        && decidirUsarHabilidadeComputador cartaComputador cartaJogador estado =
-            usarHabilidade Computador cartaComputador cartaJogador estado
-    | otherwise =
-        acaoAutomaticaComputador cartaComputador cartaJogador estado
+decidirUsarSuporteComputador :: Carta -> Carta -> EstadoCombate -> InventarioSuporte -> Maybe TipoSuporte
+decidirUsarSuporteComputador cartaJogador cartaComputador estado inventario
+    | combateTerminado estado = Nothing
+    | suporteUsadoComputador estado = Nothing
+    | vidaComputador estado <= 0 = Nothing
+
+    -- Cura: prioridade quando a vida estiver em 50% ou menos.
+    | suporteDisponivel CartaCura inventario
+        && vidaComputador estado <= vidaComputadorMaxima estado `div` 2
+        && vidaComputador estado < vidaComputadorMaxima estado =
+            Just CartaCura
+
+    -- Escudo: quando o próximo ataque do jogador for perigoso.
+    | suporteDisponivel CartaEscudo inventario
+        && danoDoJogador >= max 4 (vidaComputador estado `div` 4) =
+            Just CartaEscudo
+
+    -- Força: quando a IA decidir atacar.
+    | suporteDisponivel CartaForca inventario
+        && acaoEscolhida == Ataque =
+            Just CartaForca
+
+    | otherwise = Nothing
+
+  where
+    danoDoJogador =
+        danoEstimado
+            (ataque cartaJogador)
+            (defesa cartaComputador)
+            (maldicaoJogador estado)
+            (defesaComputador estado)
+
+    acaoEscolhida =
+        if danoDoComputador >= vidaJogador estado
+            then Ataque
+        else if danoDoJogador >= vidaComputador estado
+            then Defender
+        else if vidaComputador estado <= vidaComputadorMaxima estado `div` 2
+            && danoDoJogador > danoDoComputador
+            then Defender
+        else Ataque
+
+    danoDoComputador =
+        danoEstimado
+            (ataque cartaComputador)
+            (defesa cartaJogador)
+            (maldicaoComputador estado)
+            (defesaJogador estado)
+
+
+
+executarTurnoIA :: Carta -> Carta -> EstadoCombate -> InventarioSuporte -> IO (EstadoCombate, InventarioSuporte)
+executarTurnoIA cartaJogador cartaComputador estado inventario
+    | combateTerminado estado = return (estado, inventario)
+    | vezAtual estado /= "Computador" = return (estado, inventario)
+    | otherwise = do
+
+        let suporteEscolhido =
+                decidirUsarSuporteComputador
+                    cartaJogador cartaComputador estado inventario
+
+            (estadoComSuporte, inventarioAtualizado) =
+                case suporteEscolhido of
+
+                    Just CartaCura ->
+                        ( usarCura Computador (quantidadeCura Computador estado) estado
+                        , consumirSuporte CartaCura inventario
+                        )
+
+                    Just CartaForca ->
+                        ( usarForca Computador estado
+                        , consumirSuporte CartaForca inventario
+                        )
+
+                    Just CartaEscudo ->
+                        ( usarEscudo Computador estado
+                        , consumirSuporte CartaEscudo inventario
+                        )
+
+                    Nothing ->
+                        (estado, inventario)
+        case suporteEscolhido of
+            Just CartaCura ->
+                putStrLn "[IA] Utilizou CARTA DE CURA."
+            Just CartaForca ->
+                putStrLn "[IA] Utilizou CARTA DE FORÇA."
+            Just CartaEscudo ->
+                putStrLn "[IA] Utilizou CARTA DE ESCUDO."
+            Nothing ->
+                return ()
+        if not (habilidadeComputadorUsada estadoComSuporte)
+            && decidirUsarHabilidadeComputador cartaComputador cartaJogador estadoComSuporte
+            then do
+                novoEstado <- usarHabilidade
+                    Computador cartaComputador cartaJogador estadoComSuporte
+
+                return (novoEstado, inventarioAtualizado)
+
+            else do
+                novoEstado <- acaoAutomaticaComputador
+                    cartaComputador cartaJogador estadoComSuporte
+
+                return (novoEstado, inventarioAtualizado)
+
+
+
 
 executarAcaoJogador :: String -> Mundo -> IO Mundo
 executarAcaoJogador acao mundo =
@@ -645,25 +786,76 @@ executarAcaoJogador acao mundo =
                     indiceComputador = head (indicesComputador mundo)
                     cartaJogador = cartas !! indiceJogador
                     cartaComputador = cartas !! indiceComputador
-                novoEstado <- case acao of
+
+                let inventarioAtual = inventarioJogador mundo
+
+                putStrLn ("ACAO DO JOGADOR: " ++ acao)
+                putStrLn ("VEZ ATUAL: " ++ vezAtual estado)
+                putStrLn ("INVENTARIO: " ++ show inventarioAtual)
+                putStrLn ("SUPORTE JA USADO: " ++ show (suporteUsadoJogador estado))
+                putStrLn ("FORCA DISPONIVEL: " ++ show (suporteDisponivel CartaForca inventarioAtual))
+                putStrLn ("ESCUDO DISPONIVEL: " ++ show (suporteDisponivel CartaEscudo inventarioAtual))
+                putStrLn ("CURA DISPONIVEL: " ++ show (suporteDisponivel CartaCura inventarioAtual))
+
+                (novoEstado, novoInventario) <- case acao of
                     "ATACAR" ->
                         return
-                            (executarAcao Ataque cartaJogador cartaComputador estado)
+                            ( executarAcao Ataque cartaJogador cartaComputador estado
+                            , inventarioAtual
+                            )
+
                     "DEFENDER" ->
                         return
-                            (executarAcao Defender cartaJogador cartaComputador estado)
-                    "HABILIDADE" ->
-                        usarHabilidade Jogador cartaJogador cartaComputador estado
-                    _ -> return estado
+                            ( executarAcao Defender cartaJogador cartaComputador estado
+                            , inventarioAtual
+                            )
+
+                    "HABILIDADE" -> do
+                        resultado <- usarHabilidade Jogador cartaJogador cartaComputador estado
+                        return (resultado, inventarioAtual)
+                    "FORCA" ->
+                        if suporteDisponivel CartaForca inventarioAtual
+                             && not (suporteUsadoJogador estado)
+                             then
+                               let resultado = usarForca Jogador estado
+                                   inventarioNovo = consumirSuporte CartaForca inventarioAtual
+                                   in return (resultado, inventarioNovo)
+                            else
+                                return (estado, inventarioAtual)
+                    "ESCUDO" ->
+                        if suporteDisponivel CartaEscudo inventarioAtual
+                            && not (suporteUsadoJogador estado)
+                             then
+                                let resultado = usarEscudo Jogador estado
+                                    inventarioNovo = consumirSuporte CartaEscudo inventarioAtual
+                                    in return (resultado, inventarioNovo)
+                            else
+                                 return (estado, inventarioAtual)
+                    "CURA" ->
+                        if suporteDisponivel CartaCura inventarioAtual
+                            && not (suporteUsadoJogador estado)
+                            && vidaJogador estado > 0
+                            then
+                                let quantidade = quantidadeCura Jogador estado
+                                    resultado = usarCura Jogador quantidade estado
+                                    inventarioNovo = consumirSuporte CartaCura inventarioAtual
+                                in return (resultado, inventarioNovo)
+                            else
+                                return (estado, inventarioAtual)
+
+                    _ -> return (estado, inventarioAtual)
+
                 avancarPartida
                     (mundo
                         { estadoCombate = Just novoEstado
+                        , inventarioJogador = novoInventario
                         , tempoPensando =
                             if not (combateTerminado novoEstado)
                                 && vezAtual novoEstado == "Computador"
                                 then 1.5
                                 else 0
                         })
+
 
 iniciarPensamento :: Mundo -> Mundo
 iniciarPensamento mundo =
@@ -766,10 +958,27 @@ avancarPartida mundo =
                                     else 0
                             }
 
+
 -- Trata os eventos do mouse
 
 tratarEvento :: Event -> Mundo -> IO Mundo
-tratarEvento (EventKey (MouseButton LeftButton) Down _ (x, y)) mundo
+tratarEvento (EventKey (MouseButton LeftButton) Down _ (x, y)) mundo = do
+    putStrLn ("CLIQUE RECEBIDO: x=" ++ show x ++ " y=" ++ show y)
+    putStrLn ("Selecao confirmada: " ++ show (selecaoConfirmada mundo))
+
+    case estadoCombate mundo of
+        Just estado ->
+            putStrLn ("VEZ ATUAL: " ++ vezAtual estado)
+        Nothing ->
+            putStrLn "SEM COMBATE ATIVO"
+
+    tratarClique x y mundo
+
+tratarEvento _ mundo = return mundo
+
+
+tratarClique :: Float -> Float -> Mundo -> IO Mundo
+tratarClique x y mundo
     | telaAtual mundo == MenuPrincipal =
         if x >= -150 && x <= 150 && y >= -105 && y <= -35
             then
@@ -794,16 +1003,31 @@ tratarEvento (EventKey (MouseButton LeftButton) Down _ (x, y)) mundo
             else return mundo
 
     | selecaoConfirmada mundo =
-        if y >= -135 && y <= -65
+        if y >= -303 && y <= -197
             then
-                if x >= -330 && x <= -130
-                    then executarAcaoJogador "ATACAR" mundo
-                    else if x >= -100 && x <= 100
-                        then executarAcaoJogador "DEFENDER" mundo
-                        else if x >= 130 && x <= 330
-                            then executarAcaoJogador "HABILIDADE" mundo
+                if x >= -216 && x <= -144
+                    then do
+                        putStrLn "CLIQUE RECONHECIDO: FORCA"
+                        executarAcaoJogador "FORCA" mundo
+                    else if x >= 65 && x <= 135
+                        then do
+                            putStrLn "CLIQUE RECONHECIDO: ESCUDO"
+                            executarAcaoJogador "ESCUDO" mundo
+                        else if x >= 145 && x <= 215
+                            then do
+                                putStrLn "CLIQUE RECONHECIDO: CURA"
+                                executarAcaoJogador "CURA" mundo
                             else return mundo
-            else return mundo
+            else if y >= -135 && y <= -65
+                then
+                    if x >= -330 && x <= -130
+                        then executarAcaoJogador "ATACAR" mundo
+                        else if x >= -100 && x <= 100
+                            then executarAcaoJogador "DEFENDER" mundo
+                            else if x >= 130 && x <= 330
+                                then executarAcaoJogador "HABILIDADE" mundo
+                                else return mundo
+                else return mundo
 
     | x >= -165 && x <= 165 && y >= -400 && y <= -330 =
         if length (cartasSelecionadas mundo) == 5
@@ -840,6 +1064,7 @@ tratarEvento (EventKey (MouseButton LeftButton) Down _ (x, y)) mundo
     | otherwise =
         case [i | i <- [0..9], clicouNaCarta x y i] of
             [] -> return mundo
+                
             (indice:_) ->
                 if indice `elem` cartasSelecionadas mundo
                     then
@@ -850,20 +1075,24 @@ tratarEvento (EventKey (MouseButton LeftButton) Down _ (x, y)) mundo
                             }
                     else if length (cartasSelecionadas mundo) < 5
                         then
-                            return mundo
-                                { cartasSelecionadas =
-                                    cartasSelecionadas mundo ++ [indice]
-                                , mensagem = "Carta adicionada!"
-                                }
+                            if indice `elem` [3, 4]
+                                && any (`elem` [3, 4]) (cartasSelecionadas mundo)
+                                then
+                                    return mundo
+                                        { mensagem =
+                                            "Voce pode selecionar apenas um personagem lendario!"
+                                        }
+                                else
+                                    return mundo
+                                        { cartasSelecionadas =
+                                            cartasSelecionadas mundo ++ [indice]
+                                        , mensagem = "Carta adicionada!"
+                                        }
                         else
                             return mundo
                                 { mensagem =
                                     "Voce ja selecionou 5 cartas!"
                                 }
-
-tratarEvento _ mundo = return mundo
-
--- Atualiza a tela e controla o tempo de pensamento do computador
 
 atualizarTela :: Float -> Mundo -> IO Mundo
 atualizarTela tempo mundo =
@@ -881,11 +1110,12 @@ atualizarTela tempo mundo =
                                 indiceComputador = head (indicesComputador mundo)
                                 cartaJogador = cartas !! indiceJogador
                                 cartaComputador = cartas !! indiceComputador
-                            novoEstado <- executarTurnoIA
-                                cartaJogador cartaComputador estado
+                            (novoEstado, novoInventario) <- executarTurnoIA
+                                cartaJogador cartaComputador estado (inventarioComputador mundo)
                             avancarPartida
                                 (mundo
                                     { estadoCombate = Just novoEstado
+                                    , inventarioComputador = novoInventario
                                     , tempoPensando = 0
                                     })
                         else
@@ -901,12 +1131,19 @@ main :: IO ()
 main = do
     imagensMaybe <- mapM (loadJuicyPNG . arquivoImagem) cartas
     arenaMaybe <- loadJuicyPNG "assets/arena.png"
-    case (sequence imagensMaybe, arenaMaybe) of
-        (Just imagens, Just arena) -> do
+
+    forcaMaybe <- loadJuicyPNG "Assets/Cartas de Suporte PNG/Carta de Força.png"
+    escudoMaybe <- loadJuicyPNG "Assets/Cartas de Suporte PNG/Carta de Escudo.png"
+    curaMaybe <- loadJuicyPNG "Assets/Cartas de Suporte PNG/Carta de Cura.png"
+
+    case (sequence imagensMaybe, arenaMaybe, forcaMaybe, escudoMaybe, curaMaybe) of
+        (Just imagens, Just arena, Just imagemForca, Just imagemEscudo, Just imagemCura) -> do
             chavesAleatorias <- mapM (\indice -> do
                 chave <- randomRIO (0 :: Int, 1000000)
                 return (chave, indice)) [0 .. length cartas - 1]
+
             let ordemSorteada = map snd (sortOn fst chavesAleatorias)
+
             let mundoInicial = Mundo
                     { imagensCartas = zip cartas imagens
                     , cartasSelecionadas = []
@@ -914,12 +1151,18 @@ main = do
                     , indicesComputador = []
                     , ordemComputador = ordemSorteada
                     , imagemArena = arena
+                    , imagemCartaForca = imagemForca
+                    , imagemCartaEscudo = imagemEscudo
+                    , imagemCartaCura = imagemCura
                     , mensagem = "Clique nas cartas para selecionar ou remover."
                     , estadoCombate = Nothing
                     , tempoPensando = 0
                     , resultadoPartida = Nothing
                     , telaAtual = MenuPrincipal
+                    , inventarioJogador = inventarioInicial
+                    , inventarioComputador = inventarioInicial
                     }
+
             playIO
                 (InWindow "Duelo de Cartas - Selecao" (larguraJanela, alturaJanela) (80, 40))
                 (makeColor 0.06 0.07 0.10 1)
@@ -928,5 +1171,6 @@ main = do
                 (return . desenharTela)
                 tratarEvento
                 atualizarTela
+
         _ ->
-            putStrLn "Erro ao carregar as imagens. Confira assets/arena.png e assets/cartas/."
+            putStrLn "Erro ao carregar as imagens. Confira os arquivos PNG da arena, personagens e cartas de suporte."
